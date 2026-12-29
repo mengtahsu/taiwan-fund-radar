@@ -8,7 +8,7 @@ let handler;
 let historyUnavailable = false;
 const calls = [];
 const edge = {
-  Response, Request, Date, Map,
+  Response, Request, Date, Map, AbortSignal,
   Deno: { serve: (value) => { handler = value; } },
   fetch: async (url) => {
     calls.push(url);
@@ -42,6 +42,17 @@ await refresh({ fundIds: ["AAA100"] });
 assert.equal(calls.length - beforeLegacy, 1, "older clients keep the one-request behavior");
 assert.throws(() => edge.parseNavHistory("20261027,20261028 100"));
 assert.throws(() => edge.parseNavHistory("20260230 100"));
+const modernPage = fs.readFileSync("scripts/fixtures/moneydj-mobile-product.html", "utf8");
+const modernQuote = edge.parseMoneyDjMobileLatestNav("ACJS06", modernPage);
+assert.equal(modernQuote.nav, 156.37, "modern page must use latest NAV, not the yearly high/low");
+assert.equal(modernQuote.navFullDate, "2026-12-28");
+assert.equal(edge.parseMoneyDjMobileLatestNav("OTHER1", modernPage), null, "another fund's price is never accepted");
+assert.equal(edge.parseMoneyDjMobileLatestNav("OTHER1", modernPage + '<span class="netValue"><span class="price">999</span></span> (2026/12/28)'), null, "a mismatched modern product must not fall back to an unrelated legacy quote");
+assert.equal(edge.parseMoneyDjMobileLatestNav("ACJS06", modernPage.replace("2026/12/28", "2026/02/30")), null);
+assert.equal(edge.parseMoneyDjMobileLatestNav("ACJS06", modernPage.replace("156.37", "0")), null);
+assert.equal(edge.parseMoneyDjMobileLatestNav("ACJS06", modernPage.replace("156.37", "NaN")), null);
+assert.equal(edge.parseMoneyDjMobileLatestNav("ACJS06", modernPage.replace("&quot;V2&quot;:[0,&quot;ACJS06&quot;]", "&quot;V2&quot;:[0,&quot;OTHER1&quot;]")), null);
+assert.equal(edge.parseMoneyDjMobileLatestNav("ACJS06", "maintenance"), null);
 
 const source = fs.readFileSync("app.js", "utf8");
 function extractFunction(name) {
@@ -70,6 +81,7 @@ let dirtyCount = 0;
 const purchase = { id: "test", fund_id: "AAA100", buy_date: "2026-10-27", amount: 1000, nav: 100 };
 const oldHistory = () => ({ days: [{ day: "2026-10-27", date: "2026-10-27", nav: 100 }], weeks: [], months: [] });
 const app = {
+  AbortSignal,
   purchases: [purchase], cashAdjustments: [],
   funds: [{ fundId: "AAA100", nav: 100, navDate: "10/27" }],
   monthlyNavMeta: { updatedAt: "2026-10-27T00:00:00Z", items: { AAA100: oldHistory() } },
@@ -135,4 +147,42 @@ await app.refreshOwnedFundNavFromFunction();
 assert.deepEqual(requestedBody.fundIds, ["AAA100"], "manual refresh should only request currently held funds");
 assert.equal(requestedBody.includeHistory, true);
 
-console.log("NAV refresh history tests passed: exact daily backfill, reload persistence, snapshot invalidation, and source failure");
+app.fetch = async () => ({ ok: false, status: 502 });
+const httpFailure = await app.refreshOwnedFundNavFromFunction();
+assert.equal(httpFailure.unavailable, true);
+assert.equal(httpFailure.error, "HTTP 502");
+app.fetch = async () => { throw new DOMException("timeout", "TimeoutError"); };
+assert.match((await app.refreshOwnedFundNavFromFunction()).error, /逾時/);
+
+const messages = [];
+let instantResult = { updated: 0, fetched: 0, failed: 1, historyFailed: 0, unavailable: false };
+const ui = {
+  requireLogin: () => true,
+  els: { refreshPurchases: { disabled: false, textContent: "更新淨值" }, purchaseRefreshStatus: {}, purchaseMessage: {} },
+  purchases: [purchase], sourceMeta: { updatedAt: "2026-12-29" },
+  setMessage: (el, text, error) => messages.push({ text, error: Boolean(error) }),
+  loadPurchases: async () => {}, requestOwnedFundNavHistory: async () => 1,
+  purchaseNavSnapshot: () => new Map(), fetchLatestFundValues: async () => {},
+  loadMonthlyNavData: async () => true, refreshOwnedFundNavFromFunction: async () => instantResult,
+  renderPurchases: () => {}, changedPurchaseNavCount: () => 0,
+  formatTaiwanDateTime: () => "2026/12/29 16:00"
+};
+vm.createContext(ui);
+vm.runInContext(extractFunction("refreshPurchaseValues"), ui);
+await ui.refreshPurchaseValues();
+assert(messages.some((message) => message.text.includes("正在逐檔查詢")));
+assert.match(messages.at(-1).text, /失敗 1 檔/);
+assert.equal(messages.at(-1).error, true);
+assert(!messages.at(-1).text.includes("目前沒有新淨值"), "source failure is not an unchanged quote");
+assert.equal(ui.els.refreshPurchases.disabled, false);
+assert.equal(ui.els.refreshPurchases.textContent, "更新淨值");
+instantResult = { updated: 0, fetched: 1, failed: 0, historyFailed: 0, unavailable: false };
+await ui.refreshPurchaseValues();
+assert.match(messages.at(-1).text, /淨值與目前相同/);
+assert.equal(messages.at(-1).error, false);
+instantResult = { updated: 0, unavailable: true, error: "查詢逾時" };
+await ui.refreshPurchaseValues();
+assert.match(messages.at(-1).text, /查詢逾時/);
+assert(!messages.at(-1).text.includes("尚未啟用"));
+
+console.log("NAV refresh tests passed: modern/legacy MoneyDJ, exact fund identity, backfill, persistence, source/timeout errors, and visible refresh states");

@@ -483,7 +483,43 @@ def fetch_fund_distributions(fund_id: str, series: list[tuple[datetime, float]],
     }
 
 
-def parse_moneydj_mobile_latest_nav(text: str) -> tuple[datetime, float] | None:
+class MoneyDjProductPropsParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.products = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "astro-island":
+            return
+        props = dict(attrs).get("props")
+        if not props:
+            return
+        try:
+            self.products.append(json.loads(props))
+        except (ValueError, TypeError):
+            pass
+
+
+def parse_moneydj_mobile_latest_nav(text: str, fund_id: str | None = None) -> tuple[datetime, float] | None:
+    parser = MoneyDjProductPropsParser()
+    parser.feed(text)
+    saw_product = False
+    for props in parser.products:
+        try:
+            product_id = props["id"][1]
+            product = props["data"][1]
+            if "V2" in product:
+                saw_product = True
+            if product["V2"][1] != product_id or (fund_id and product_id != fund_id):
+                continue
+            date = datetime.strptime(product["V1"][1], "%Y/%m/%d")
+            nav = float(product["V4"][1]["v"][1].replace(",", ""))
+            if math.isfinite(nav) and nav > 0:
+                return date, nav
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            continue
+    if saw_product:
+        return None
     match = re.search(
         r'<span class="netValue[^"]*">\s*<span class="[^"]*">(?P<nav>[\d,]+(?:\.\d+)?)</span>\s*</span>\s*[^<(]*\((?P<date>\d{4}/\d{2}/\d{2})\)',
         text,
@@ -496,7 +532,7 @@ def parse_moneydj_mobile_latest_nav(text: str) -> tuple[datetime, float] | None:
         nav = float(match.group("nav").replace(",", ""))
     except ValueError:
         return None
-    if nav <= 0:
+    if not math.isfinite(nav) or nav <= 0:
         return None
     return date, nav
 
@@ -514,7 +550,7 @@ def fetch_moneydj_mobile_latest_nav(fund_id: str) -> tuple[datetime, float] | No
     )
     with urlopen(request, timeout=20) as response:
         text = response.read().decode(response.headers.get_content_charset() or "utf-8", "replace")
-    return parse_moneydj_mobile_latest_nav(text)
+    return parse_moneydj_mobile_latest_nav(text, fund_key)
 
 
 def period_return_from_series(series: list[tuple[datetime, float]], days: int) -> tuple[float, str, str] | None:

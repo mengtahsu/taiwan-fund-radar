@@ -4450,6 +4450,7 @@ async function refreshOwnedFundNavFromFunction() {
   try {
     const response = await fetch(NAV_REFRESH_FUNCTION_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(60000),
       headers: {
         "Content-Type": "application/json",
         "apikey": SUPABASE_KEY,
@@ -4458,9 +4459,12 @@ async function refreshOwnedFundNavFromFunction() {
       body: JSON.stringify({ fundIds, includeHistory: true })
     });
     if (!response.ok) {
-      return { updated: 0, unavailable: true };
+      return { updated: 0, unavailable: true, error: `HTTP ${response.status}` };
     }
     const payload = await response.json();
+    if (!Array.isArray(payload.items) || !Array.isArray(payload.errors)) {
+      return { updated: 0, unavailable: true, error: "服務回應格式不正確" };
+    }
     const updated = applyLatestNavItems(payload.items);
     return {
       updated,
@@ -4469,8 +4473,8 @@ async function refreshOwnedFundNavFromFunction() {
       failed: Array.isArray(payload.errors) ? payload.errors.length : 0,
       historyFailed: Array.isArray(payload.items) ? payload.items.filter((item) => item.historyError).length : 0
     };
-  } catch (_error) {
-    return { updated: 0, unavailable: true };
+  } catch (error) {
+    return { updated: 0, unavailable: true, error: error.name === "TimeoutError" ? "查詢逾時，請稍後重試" : "無法連線到更新服務" };
   }
 }
 
@@ -4630,7 +4634,7 @@ async function refreshPurchaseValues() {
     els.refreshPurchases.disabled = true;
     els.refreshPurchases.textContent = "更新中...";
   }
-  setMessage(els.purchaseRefreshStatus, "正在更新淨值...");
+  setMessage(els.purchaseRefreshStatus, "正在讀取你的持有紀錄...");
   setMessage(els.purchaseMessage, "");
   try {
     await loadPurchases({ requestNavHistory: false, render: false });
@@ -4641,19 +4645,23 @@ async function refreshPurchaseValues() {
     }
     const requestedCount = await requestOwnedFundNavHistory();
     const beforeSnapshot = purchaseNavSnapshot();
+    setMessage(els.purchaseRefreshStatus, "正在讀取已發布的基金資料...");
     await fetchLatestFundValues();
+    setMessage(els.purchaseRefreshStatus, "正在讀取歷史淨值...");
     await loadMonthlyNavData({ force: true });
+    setMessage(els.purchaseRefreshStatus, "正在逐檔查詢 MoneyDJ 最新淨值...");
     const instantRefresh = await refreshOwnedFundNavFromFunction();
     renderPurchases();
     const changedCount = changedPurchaseNavCount(beforeSnapshot);
     const dataTime = sourceMeta.updatedAt ? formatTaiwanDateTime(sourceMeta.updatedAt) : "最新資料";
     const instantText = instantRefresh.unavailable
-      ? "，即時單檔更新尚未啟用"
-      : `，即時檢查 ${instantRefresh.fetched || 0} 檔`;
+      ? `，單檔查詢失敗：${instantRefresh.error || "服務無法使用"}，保留原淨值`
+      : `，單檔查詢成功 ${instantRefresh.fetched || 0} 檔${instantRefresh.failed ? `、失敗 ${instantRefresh.failed} 檔` : ""}`;
     const requestText = requestedCount ? `，已排入 ${requestedCount} 檔後端更新` : "";
-    const changeText = changedCount ? `，${changedCount} 筆有新淨值` : "，目前沒有新淨值";
+    const queryFailed = instantRefresh.unavailable || instantRefresh.failed > 0;
+    const changeText = changedCount ? `，${changedCount} 筆有新淨值` : queryFailed ? "，未取得可更新的淨值" : "，已查詢，淨值與目前相同";
     const historyText = instantRefresh.historyFailed ? `，${instantRefresh.historyFailed} 檔歷史淨值未補齊，請稍後重試` : "";
-    setMessage(els.purchaseRefreshStatus, `資料 ${dataTime}${changeText}${instantText}${requestText}${historyText}`);
+    setMessage(els.purchaseRefreshStatus, `資料 ${dataTime}${changeText}${instantText}${requestText}${historyText}`, Boolean(queryFailed));
   } catch (error) {
     setMessage(els.purchaseRefreshStatus, `更新失敗：${error.message}`, true);
   } finally {

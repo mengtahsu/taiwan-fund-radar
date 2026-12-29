@@ -25,17 +25,45 @@ function uniqueFundIds(value: unknown): string[] {
 }
 
 function parseMoneyDjMobileLatestNav(fundId: string, html: string): NavItem | null {
+  // The new mobile page serializes its product data into Astro island props.
+  let sawProduct = false;
+  for (const island of html.matchAll(/<astro-island\b[^>]*\bprops=(["'])(.*?)\1[^>]*>/gs)) {
+    try {
+      const props = JSON.parse(island[2].replace(/&(?:quot|apos|amp|lt|gt|#\d+|#x[\da-f]+);/gi, (entity) => {
+        const named: Record<string, string> = { "&quot;": '"', "&apos;": "'", "&amp;": "&", "&lt;": "<", "&gt;": ">" };
+        if (named[entity.toLowerCase()]) return named[entity.toLowerCase()];
+        const hex = entity.toLowerCase().startsWith("&#x");
+        return String.fromCodePoint(parseInt(entity.slice(hex ? 3 : 2, -1), hex ? 16 : 10));
+      }));
+      const product = props.data?.[1];
+      if (props.id && product?.V2) sawProduct = true;
+      if (props.id?.[1] !== fundId || product?.V2?.[1] !== fundId) continue;
+      const date = product.V1?.[1];
+      const value = product.V4?.[1]?.v?.[1];
+      const parsed = navQuote(fundId, date, value);
+      if (parsed) return parsed;
+    } catch (_error) {
+      // Other islands are unrelated to the requested product.
+    }
+  }
+  if (sawProduct) return null;
   const match = html.match(
     /<span class="netValue[^"]*">\s*<span class="[^"]*">(?<nav>[\d,]+(?:\.\d+)?)<\/span>\s*<\/span>\s*[^<(]*\((?<date>\d{4}\/\d{2}\/\d{2})\)/s,
   );
   if (!match?.groups) {
     return null;
   }
-  const nav = Number(match.groups.nav.replaceAll(",", ""));
-  if (!Number.isFinite(nav) || nav <= 0) {
-    return null;
-  }
-  const navFullDate = match.groups.date.replaceAll("/", "-");
+  return navQuote(fundId, match.groups.date, match.groups.nav);
+}
+
+function navQuote(fundId: string, date: unknown, value: unknown): NavItem | null {
+  if (typeof date !== "string" || !/^\d{4}\/\d{2}\/\d{2}$/.test(date) ||
+      typeof value !== "string" || !/^[\d,]+(?:\.\d+)?$/.test(value)) return null;
+  const nav = Number(value.replaceAll(",", ""));
+  const navFullDate = date.replaceAll("/", "-");
+  const parsed = new Date(`${navFullDate}T00:00:00Z`);
+  if (!Number.isFinite(nav) || nav <= 0 || !Number.isFinite(parsed.getTime()) ||
+      parsed.toISOString().slice(0, 10) !== navFullDate) return null;
   const [, month, day] = navFullDate.split("-");
   return {
     fundId,
@@ -49,6 +77,7 @@ function parseMoneyDjMobileLatestNav(fundId: string, html: string): NavItem | nu
 async function fetchLatestNav(fundId: string): Promise<NavItem> {
   const url = `https://m.moneydj.com/a1.aspx?a=${encodeURIComponent(fundId)}`;
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(12000),
     headers: {
       "User-Agent": "Mozilla/5.0 TaiwanFundRadar/1.0",
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -147,7 +176,7 @@ async function fetchComparisonHistory(fundId: string): Promise<{ date: string; n
 async function fetchNavHistory(fundId: string): Promise<{ date: string; nav: number }[]> {
   const response = await fetch(
     `https://fund.megabank.com.tw/w/bcd/tBCDNavList.djbcd?a=${encodeURIComponent(fundId)}&b=1&c=0&d=0`,
-    { headers: {
+    { signal: AbortSignal.timeout(12000), headers: {
       "User-Agent": "Mozilla/5.0 TaiwanFundRadar/1.0",
       "Accept": "text/plain,*/*",
       "Referer": `https://fund.megabank.com.tw/w/wr/wr02_${fundId}.djhtm`,

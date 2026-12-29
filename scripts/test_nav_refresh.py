@@ -14,6 +14,20 @@ spec.loader.exec_module(updater)
 
 
 class NavRefreshTests(unittest.TestCase):
+    def test_modern_mobile_product_nav_and_exact_identity(self):
+        page = (Path(__file__).parent / "fixtures/moneydj-mobile-product.html").read_text()
+        self.assertEqual(updater.parse_moneydj_mobile_latest_nav(page, "ACJS06"), (datetime(2026, 12, 28), 156.37))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav(page, "OTHER1"))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav(page + '<span class="netValue"><span class="price">999</span></span> (2026/12/28)', "OTHER1"))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav(page.replace("156.37", "0"), "ACJS06"))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav(page.replace("2026/12/28", "2026/02/30"), "ACJS06"))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav(page.replace("156.37", "NaN"), "ACJS06"))
+
+    def test_legacy_mobile_nav_remains_supported(self):
+        page = '<span class="netValue"><span class="price">1,234.56</span></span> (2026/12/28)'
+        self.assertEqual(updater.parse_moneydj_mobile_latest_nav(page), (datetime(2026, 12, 28), 1234.56))
+        self.assertIsNone(updater.parse_moneydj_mobile_latest_nav("maintenance"))
+
     def test_screened_gaps_are_not_starved_by_the_broader_ranking(self):
         broader = [
             {"fundId": f"OTHER{i}", "return3m": 1000 - i, "return3y": 10, "risk": 4, "type": "基金"}

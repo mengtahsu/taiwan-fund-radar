@@ -1116,11 +1116,13 @@ button:disabled {
   scroll-margin-top: 70px;
 }
 
-.recurring-panel .list-header > div {
+.recurring-panel .list-header > div,
+.purchase-list-section .list-header > div {
   min-width: 0;
 }
 
-.recurring-panel .list-header > button {
+.recurring-panel .list-header > button,
+.purchase-list-section .list-header > button {
   flex: 0 0 auto;
   white-space: nowrap;
 }
@@ -1284,7 +1286,8 @@ textarea {
   resize: vertical;
 }
 
-.form-message.error {
+.form-message.error,
+.refresh-status.error {
   color: var(--danger);
 }
 

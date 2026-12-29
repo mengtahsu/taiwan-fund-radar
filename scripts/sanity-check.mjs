@@ -517,7 +517,7 @@ assert(appSource.includes('renderPurchases({ includeStats: false })'), "changing
 assert(styleSource.includes(".purchase-sort button.active"), "purchase sort should have a clear selected state");
 assert(styleSource.includes(".weekly-breakdown,\n.daily-breakdown"), "daily profit should share weekly/monthly block styling");
 assert(styleSource.includes(".weekly-breakdown p,\n.daily-breakdown p"), "daily profit rows should share weekly row layout");
-assert(appSource.includes("即時單檔更新尚未啟用"), "refresh flow should not silently pretend immediate NAV refresh is enabled");
+assert(appSource.includes("單檔查詢失敗：") && appSource.includes("instantRefresh.failed > 0"), "refresh flow must report failed queries instead of claiming there is no new NAV");
 assert(appSource.includes("loadPurchases({ requestNavHistory: false, render: false })"), "refresh flow should load purchases without intermediate render");
 assert(appSource.includes('MARKET_DISPLAY_IDS = ["twii", "txf", "sp500", "sox", "nasdaq", "nasdaqFuture", "nikkei", "kospi"]'), "market display should place SOX before Nasdaq");
 assert(appSource.includes("visibleMarkets = MARKET_DISPLAY_IDS.map"), "market UI should use the fixed market display order");
