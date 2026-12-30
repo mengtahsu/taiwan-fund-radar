@@ -149,10 +149,16 @@ assert.equal(requestedBody.includeHistory, true);
 
 app.fetch = async () => ({ ok: false, status: 502 });
 const httpFailure = await app.refreshOwnedFundNavFromFunction();
-assert.equal(httpFailure.unavailable, true);
-assert.equal(httpFailure.error, "HTTP 502");
+assert.equal(httpFailure.failed, 1);
 app.fetch = async () => { throw new DOMException("timeout", "TimeoutError"); };
-assert.match((await app.refreshOwnedFundNavFromFunction()).error, /逾時/);
+assert.equal((await app.refreshOwnedFundNavFromFunction()).failed, 1);
+app.purchases.push(purchase, { fund_id: "AAA100-TWD" }, { fund_id: "manual:cash" }, { fund_id: "CCC300" });
+app.fetch = async () => ({ ok: true, json: async () => ({
+  items: [...payload.items, ...payload.items, { fundId: "CCC300", nav: 0, navDate: "12/29" }], errors: []
+}) });
+const partialResult = await app.refreshOwnedFundNavFromFunction();
+assert.equal(partialResult.fetched, 1);
+assert.equal(partialResult.failed, 1);
 
 const messages = [];
 let instantResult = { updated: 0, fetched: 0, failed: 1, historyFailed: 0, unavailable: false };
@@ -171,18 +177,16 @@ vm.createContext(ui);
 vm.runInContext(extractFunction("refreshPurchaseValues"), ui);
 await ui.refreshPurchaseValues();
 assert(messages.some((message) => message.text.includes("正在逐檔查詢")));
-assert.match(messages.at(-1).text, /失敗 1 檔/);
+assert.equal(messages.at(-1).text, "查到 0 檔，沒查到 1 檔");
 assert.equal(messages.at(-1).error, true);
-assert(!messages.at(-1).text.includes("目前沒有新淨值"), "source failure is not an unchanged quote");
 assert.equal(ui.els.refreshPurchases.disabled, false);
 assert.equal(ui.els.refreshPurchases.textContent, "更新淨值");
-instantResult = { updated: 0, fetched: 1, failed: 0, historyFailed: 0, unavailable: false };
+instantResult = { fetched: 9, failed: 0 };
 await ui.refreshPurchaseValues();
-assert.match(messages.at(-1).text, /淨值與目前相同/);
+assert.equal(messages.at(-1).text, "查到 9 檔，沒查到 0 檔");
 assert.equal(messages.at(-1).error, false);
-instantResult = { updated: 0, unavailable: true, error: "查詢逾時" };
+instantResult = partialResult;
 await ui.refreshPurchaseValues();
-assert.match(messages.at(-1).text, /查詢逾時/);
-assert(!messages.at(-1).text.includes("尚未啟用"));
+assert.equal(messages.at(-1).text, "查到 1 檔，沒查到 1 檔");
 
 console.log("NAV refresh tests passed: modern/legacy MoneyDJ, exact fund identity, backfill, persistence, source/timeout errors, and visible refresh states");

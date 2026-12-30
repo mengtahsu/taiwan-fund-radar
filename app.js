@@ -4349,38 +4349,6 @@ async function requestOwnedFundNavHistory() {
   }
 }
 
-function purchaseNavSnapshot() {
-  return new Map(
-    purchases.map((item) => {
-      const valuation = purchaseValuation(item);
-      return [
-        item.id,
-        {
-          nav: valuation.currentNav,
-          value: valuation.currentValue,
-          navDate: valuation.fund?.navDate || item.sell_date || ""
-        }
-      ];
-    })
-  );
-}
-
-function changedPurchaseNavCount(beforeSnapshot) {
-  return purchases.reduce((count, item) => {
-    const before = beforeSnapshot.get(item.id);
-    if (!before) {
-      return count;
-    }
-    const valuation = purchaseValuation(item);
-    const next = {
-      nav: valuation.currentNav,
-      value: valuation.currentValue,
-      navDate: valuation.fund?.navDate || item.sell_date || ""
-    };
-    return count + (before.nav !== next.nav || before.value !== next.value || before.navDate !== next.navDate ? 1 : 0);
-  }, 0);
-}
-
 async function fetchLatestFundValues() {
   const response = await fetch("data/funds.json", { cache: "no-store" });
   if (!response.ok) {
@@ -4433,48 +4401,38 @@ function applyLatestNavItems(items) {
 }
 
 async function refreshOwnedFundNavFromFunction() {
-  if (!db || !purchases.length) {
-    return { updated: 0, unavailable: true };
-  }
-  const fundIds = [...new Set(
-    purchases
-      .filter((item) => !item.sell_date)
-      .map((item) => String(item.fund_id || "").trim())
-      .filter((fundId) => fundId && !fundId.startsWith("manual:"))
-  )];
-  if (!fundIds.length) {
-    return { updated: 0, unavailable: false };
-  }
-  const { data } = await db.auth.getSession();
-  const token = data.session?.access_token || SUPABASE_KEY;
+  // Match the MoneyDJ endpoint's product IDs, not the number of purchase lots.
+  const fundIds = [...new Set(purchases
+    .filter((item) => !item.sell_date && !String(item.fund_id).startsWith("manual:"))
+    .map((item) => String(item.fund_id || "").trim().split("-", 1)[0])
+    .filter(Boolean))];
+  if (!fundIds.length) return { fetched: 0, failed: 0 };
+  const missing = { fetched: 0, failed: fundIds.length };
   try {
+    const { data } = await db.auth.getSession();
     const response = await fetch(NAV_REFRESH_FUNCTION_URL, {
       method: "POST",
       signal: AbortSignal.timeout(60000),
       headers: {
         "Content-Type": "application/json",
         "apikey": SUPABASE_KEY,
-        "Authorization": `Bearer ${token}`
+        "Authorization": `Bearer ${data.session?.access_token || SUPABASE_KEY}`
       },
       body: JSON.stringify({ fundIds, includeHistory: true })
     });
-    if (!response.ok) {
-      return { updated: 0, unavailable: true, error: `HTTP ${response.status}` };
-    }
+    if (!response.ok) return missing;
     const payload = await response.json();
-    if (!Array.isArray(payload.items) || !Array.isArray(payload.errors)) {
-      return { updated: 0, unavailable: true, error: "服務回應格式不正確" };
+    if (!Array.isArray(payload.items)) return missing;
+    const quotes = new Map();
+    for (const item of payload.items) {
+      if (fundIds.includes(item?.fundId) && item.navDate && Number.isFinite(Number(item.nav)) && Number(item.nav) > 0) {
+        quotes.set(item.fundId, item);
+      }
     }
-    const updated = applyLatestNavItems(payload.items);
-    return {
-      updated,
-      unavailable: false,
-      fetched: Array.isArray(payload.items) ? payload.items.length : 0,
-      failed: Array.isArray(payload.errors) ? payload.errors.length : 0,
-      historyFailed: Array.isArray(payload.items) ? payload.items.filter((item) => item.historyError).length : 0
-    };
-  } catch (error) {
-    return { updated: 0, unavailable: true, error: error.name === "TimeoutError" ? "查詢逾時，請稍後重試" : "無法連線到更新服務" };
+    applyLatestNavItems([...quotes.values()]);
+    return { fetched: quotes.size, failed: fundIds.length - quotes.size };
+  } catch (_error) {
+    return missing;
   }
 }
 
@@ -4643,8 +4601,7 @@ async function refreshPurchaseValues() {
       setMessage(els.purchaseRefreshStatus, "目前沒有買入紀錄可更新。");
       return;
     }
-    const requestedCount = await requestOwnedFundNavHistory();
-    const beforeSnapshot = purchaseNavSnapshot();
+    await requestOwnedFundNavHistory();
     setMessage(els.purchaseRefreshStatus, "正在讀取已發布的基金資料...");
     await fetchLatestFundValues();
     setMessage(els.purchaseRefreshStatus, "正在讀取歷史淨值...");
@@ -4652,16 +4609,8 @@ async function refreshPurchaseValues() {
     setMessage(els.purchaseRefreshStatus, "正在逐檔查詢 MoneyDJ 最新淨值...");
     const instantRefresh = await refreshOwnedFundNavFromFunction();
     renderPurchases();
-    const changedCount = changedPurchaseNavCount(beforeSnapshot);
-    const dataTime = sourceMeta.updatedAt ? formatTaiwanDateTime(sourceMeta.updatedAt) : "最新資料";
-    const instantText = instantRefresh.unavailable
-      ? `，單檔查詢失敗：${instantRefresh.error || "服務無法使用"}，保留原淨值`
-      : `，單檔查詢成功 ${instantRefresh.fetched || 0} 檔${instantRefresh.failed ? `、失敗 ${instantRefresh.failed} 檔` : ""}`;
-    const requestText = requestedCount ? `，已排入 ${requestedCount} 檔後端更新` : "";
-    const queryFailed = instantRefresh.unavailable || instantRefresh.failed > 0;
-    const changeText = changedCount ? `，${changedCount} 筆有新淨值` : queryFailed ? "，未取得可更新的淨值" : "，已查詢，淨值與目前相同";
-    const historyText = instantRefresh.historyFailed ? `，${instantRefresh.historyFailed} 檔歷史淨值未補齊，請稍後重試` : "";
-    setMessage(els.purchaseRefreshStatus, `資料 ${dataTime}${changeText}${instantText}${requestText}${historyText}`, Boolean(queryFailed));
+    setMessage(els.purchaseRefreshStatus,
+      `查到 ${instantRefresh.fetched} 檔，沒查到 ${instantRefresh.failed} 檔`, instantRefresh.failed > 0);
   } catch (error) {
     setMessage(els.purchaseRefreshStatus, `更新失敗：${error.message}`, true);
   } finally {
